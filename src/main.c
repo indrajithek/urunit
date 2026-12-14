@@ -64,6 +64,7 @@ struct process_config {
 	char     *wdir;
 	uint32_t argc;
 	char     **argv;
+	uint32_t no_terminal;
 };
 
 // env_list: The environment variables from the configuration. vars ends
@@ -608,6 +609,7 @@ int get_string_val(char *str, char **value) {
 // UID:<uid>
 // GID:<gid>
 // WD:<working directory>         (an absolute path)
+// TRM:<0 or 1>                   (optional, 0: no terminal is attached)
 // ARC:<number of arguments>      (optional, followed by ARC lines of)
 // ARV:<argument>                 (taken verbatim)
 // UCE
@@ -687,6 +689,20 @@ int parse_process_config(char **const string_area, size_t max_sz, struct process
 	if (conf->wdir[0] != '/') {
 		fprintf(stderr, "WD is not an absolute path\n");
 		goto parse_process_config_free;
+	}
+
+	// The terminal is optional. TRM:0 means that no terminal is attached
+	// to the application.
+	ret = read_field(&next, end, "TRM:", &field);
+	if (ret == 0) {
+		uint32_t terminal = 0;
+
+		ret = get_uint_val(field, &terminal);
+		if (ret != 0 || terminal > 1) {
+			fprintf(stderr, "Failed to retrieve TRM information from %s\n", field);
+			goto parse_process_config_free;
+		}
+		conf->no_terminal = (terminal == 0);
 	}
 
 	// The command is optional: urunc writes ARC only for FreeBSD and
@@ -1416,6 +1432,19 @@ int setup_exec_env(struct process_config *process_conf) {
 	if (!process_conf) {
 		DEBUG_PRINT("Empty config, nothing to be done\n");
 		return 0;
+	}
+
+	if (process_conf->no_terminal) {
+		// Give the app /dev/null as stdin instead of the console. On
+		// failure, it keeps the console.
+		int null_fd = open("/dev/null", O_RDONLY);
+
+		if (null_fd < 0 || dup2(null_fd, STDIN_FILENO) < 0) {
+			perror("redirect stdin to /dev/null");
+		}
+		if (null_fd > STDIN_FILENO) {
+			close(null_fd);
+		}
 	}
 
 	DEBUG_PRINTF("Setting gid to %d\n", process_conf->gid);
